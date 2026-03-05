@@ -104,6 +104,60 @@ export default function Canvas() {
   // at the moment, and shouldn't be a part of the state
   let elementPointerDown = null;
 
+  const adjacency = new Map();
+  tables.forEach((table) => {
+    adjacency.set(table.id, new Set());
+  });
+  relationships.forEach((relationship) => {
+    const { startTableId, endTableId } = relationship;
+    if (
+      startTableId === undefined ||
+      endTableId === undefined ||
+      !adjacency.has(startTableId) ||
+      !adjacency.has(endTableId) ||
+      startTableId === endTableId
+    ) {
+      return;
+    }
+    adjacency.get(startTableId).add(endTableId);
+    adjacency.get(endTableId).add(startTableId);
+  });
+
+  let maxDepth = 0;
+  let connectedComponents = 0;
+  let totalDegree = 0;
+
+  const unvisited = new Set(adjacency.keys());
+  while (unvisited.size > 0) {
+    const iterator = unvisited.values();
+    const startId = iterator.next().value;
+    unvisited.delete(startId);
+    connectedComponents += 1;
+
+    const queue = [{ id: startId, depth: 0 }];
+    while (queue.length > 0) {
+      const { id, depth } = queue.shift();
+      if (depth > maxDepth) {
+        maxDepth = depth;
+      }
+      const neighbors = adjacency.get(id) || new Set();
+      totalDegree += neighbors.size;
+      neighbors.forEach((neighborId) => {
+        if (unvisited.has(neighborId)) {
+          unvisited.delete(neighborId);
+          queue.push({ id: neighborId, depth: depth + 1 });
+        }
+      });
+    }
+  }
+
+  const tableCount = tables.length;
+  const relationshipCount = relationships.length;
+  const areaCount = areas.length;
+  const noteCount = notes.length;
+  const averageDegree =
+    tableCount > 0 ? (totalDegree / tableCount).toFixed(2) : "0.00";
+
   const isSameElement = (el1, el2) => {
     return el1.id === el2.id && el1.type === el2.type;
   };
@@ -682,8 +736,10 @@ export default function Canvas() {
     { passive: false },
   );
 
+  const [statsCollapsed, setStatsCollapsed] = useState(false);
+
   return (
-    <div className="grow h-full touch-none" id="canvas">
+    <div className="grow h-full touch-none relative" id="canvas">
       <div
         className="w-full h-full"
         style={{
@@ -861,6 +917,51 @@ export default function Canvas() {
               </tr>
             </tbody>
           </table>
+        </div>
+      )}
+      {settings.showStatsBox && (
+        <div className="absolute bg-[rgba(var(--semi-grey-1),var(--tw-bg-opacity))]/40 border border-color bottom-4 left-4 p-3 rounded-xl backdrop-blur-xs select-none max-w-sm">
+          <div
+            className="flex items-center justify-between mb-1 cursor-pointer"
+            onClick={() => setStatsCollapsed((prev) => !prev)}
+          >
+            <span className="font-semibold text-sm">{t("stats")}</span>
+            <span className="ml-2 text-xs">{statsCollapsed ? "▢" : "▣"}</span>
+          </div>
+          {!statsCollapsed && (
+            <table className="table-auto text-xs">
+              <tbody className="[&_td]:px-1 [&_td:first-child]:pr-4">
+                <tr>
+                  <td>{t("tables")}</td>
+                  <td className="text-right">{tableCount}</td>
+                </tr>
+                <tr>
+                  <td>{t("relationships")}</td>
+                  <td className="text-right">{relationshipCount}</td>
+                </tr>
+                <tr>
+                  <td>{t("subject_areas")}</td>
+                  <td className="text-right">{areaCount}</td>
+                </tr>
+                <tr>
+                  <td>{t("notes")}</td>
+                  <td className="text-right">{noteCount}</td>
+                </tr>
+                <tr>
+                  <td>{t("connected_components")}</td>
+                  <td className="text-right">{connectedComponents}</td>
+                </tr>
+                <tr>
+                  <td>{t("max_depth")}</td>
+                  <td className="text-right">{maxDepth}</td>
+                </tr>
+                <tr>
+                  <td>{t("average_degree")}</td>
+                  <td className="text-right">{averageDegree}</td>
+                </tr>
+              </tbody>
+            </table>
+          )}
         </div>
       )}
     </div>
