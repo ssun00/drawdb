@@ -44,6 +44,7 @@ import {
   IMPORT_FROM,
   noteWidth,
   pngExportPixelRatio,
+  gridSize,
 } from "../../data/constants";
 import jsPDF from "jspdf";
 import { useHotkeys } from "react-hotkeys-hook";
@@ -756,6 +757,159 @@ export default function ControlPanel({ title, setTitle, lastSaved }) {
   const saveDiagramAs = () => setModal(MODAL.SAVEAS);
   const fullscreen = useFullscreen();
 
+  const autoArrange = () => {
+    if (layout.readOnly) return;
+    if (!tables || tables.length === 0) return;
+
+    const adjacency = new Map();
+    tables.forEach((table) => {
+      adjacency.set(table.id, new Set());
+    });
+
+    relationships.forEach((relationship) => {
+      const { startTableId, endTableId } = relationship;
+      if (
+        adjacency.has(startTableId) &&
+        adjacency.has(endTableId) &&
+        startTableId !== endTableId
+      ) {
+        adjacency.get(startTableId).add(endTableId);
+        adjacency.get(endTableId).add(startTableId);
+      }
+    });
+
+    const unvisited = new Set(adjacency.keys());
+    const components = [];
+
+    while (unvisited.size > 0) {
+      const iterator = unvisited.values();
+      const startId = iterator.next().value;
+      const queue = [startId];
+      unvisited.delete(startId);
+      const component = [];
+
+      while (queue.length > 0) {
+        const currentId = queue.shift();
+        component.push(currentId);
+        const neighbors = adjacency.get(currentId) || new Set();
+        neighbors.forEach((neighborId) => {
+          if (unvisited.has(neighborId)) {
+            unvisited.delete(neighborId);
+            queue.push(neighborId);
+          }
+        });
+      }
+
+      components.push(component);
+    }
+
+    const newPositions = {};
+    let offsetX = 0;
+    const columnSpacing = settings.tableWidth + 160;
+    const rowSpacing = 200;
+    const componentSpacingX = settings.tableWidth + 400;
+
+    components.forEach((componentIds) => {
+      if (componentIds.length === 0) return;
+
+      const componentAdjacency = new Map();
+      componentIds.forEach((id) => {
+        componentAdjacency.set(id, adjacency.get(id) || new Set());
+      });
+
+      let rootId = componentIds[0];
+      let maxDegree = -1;
+      componentIds.forEach((id) => {
+        const degree = (componentAdjacency.get(id) || new Set()).size;
+        if (degree > maxDegree) {
+          maxDegree = degree;
+          rootId = id;
+        }
+      });
+
+      const levels = [];
+      const visited = new Set();
+      const queue = [rootId];
+      visited.add(rootId);
+      const levelIndex = new Map();
+      levelIndex.set(rootId, 0);
+
+      while (queue.length > 0) {
+        const currentId = queue.shift();
+        const currentLevel = levelIndex.get(currentId);
+        if (!levels[currentLevel]) {
+          levels[currentLevel] = [];
+        }
+        levels[currentLevel].push(currentId);
+
+        const neighbors = componentAdjacency.get(currentId) || new Set();
+        neighbors.forEach((neighborId) => {
+          if (!visited.has(neighborId)) {
+            visited.add(neighborId);
+            levelIndex.set(neighborId, currentLevel + 1);
+            queue.push(neighborId);
+          }
+        });
+      }
+
+      componentIds.forEach((id) => {
+        if (!visited.has(id)) {
+          const l = levels.length;
+          if (!levels[l]) {
+            levels[l] = [];
+          }
+          levels[l].push(id);
+        }
+      });
+
+      levels.forEach((level) => {
+        level.sort(
+          (a, b) =>
+            (componentAdjacency.get(b) || new Set()).size -
+            (componentAdjacency.get(a) || new Set()).size,
+        );
+      });
+
+      levels.forEach((level, colIndex) => {
+        level.forEach((id, rowIndex) => {
+          const rawX = offsetX + colIndex * columnSpacing;
+          const rawY = rowIndex * rowSpacing;
+          const snappedX = Math.round(rawX / gridSize) * gridSize;
+          const snappedY = Math.round(rawY / gridSize) * gridSize;
+          newPositions[id] = { x: snappedX, y: snappedY };
+        });
+      });
+
+      offsetX += (levels.length + 1) * columnSpacing + componentSpacingX;
+    });
+
+    const elements = tables.map((table) => {
+      const before = { x: table.x, y: table.y };
+      const after = newPositions[table.id] || before;
+      return {
+        id: table.id,
+        type: ObjectType.TABLE,
+        undo: before,
+        redo: after,
+      };
+    });
+
+    elements.forEach((element) => {
+      updateTable(element.id, element.redo);
+    });
+
+    setUndoStack((prev) => [
+      ...prev,
+      {
+        action: Action.MOVE,
+        bulk: true,
+        message: t("bulk_update"),
+        elements,
+      },
+    ]);
+    setRedoStack([]);
+  };
+
   const menu = {
     file: {
       new: {
@@ -1435,6 +1589,18 @@ export default function ControlPanel({ title, setTitle, lastSaved }) {
             showDebugCoordinates: !prev.showDebugCoordinates,
           })),
       },
+      show_stats_box: {
+        state: settings.showStatsBox ? (
+          <i className="bi bi-toggle-on" />
+        ) : (
+          <i className="bi bi-toggle-off" />
+        ),
+        function: () =>
+          setSettings((prev) => ({
+            ...prev,
+            showStatsBox: !prev.showStatsBox,
+          })),
+      },
       theme: {
         children: [
           {
@@ -1455,6 +1621,10 @@ export default function ControlPanel({ title, setTitle, lastSaved }) {
       zoom_out: {
         function: zoomOut,
         shortcut: "Ctrl+(Down/Wheel)",
+      },
+      auto_arrange: {
+        function: autoArrange,
+        disabled: layout.readOnly || tables.length === 0,
       },
       fullscreen: {
         state: fullscreen ? (
@@ -1731,6 +1901,15 @@ export default function ControlPanel({ title, setTitle, lastSaved }) {
               disabled={layout.readOnly}
             >
               <IconAddNote />
+            </button>
+          </Tooltip>
+          <Tooltip content={t("auto_arrange")} position="bottom">
+            <button
+              className="py-1 px-2 hover-2 rounded-sm flex items-center disabled:opacity-50"
+              onClick={autoArrange}
+              disabled={layout.readOnly || tables.length === 0}
+            >
+              <i className="fa-solid fa-sitemap" />
             </button>
           </Tooltip>
           <Divider layout="vertical" margin="8px" />
